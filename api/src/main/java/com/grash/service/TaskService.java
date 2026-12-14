@@ -3,10 +3,14 @@ package com.grash.service;
 import com.grash.dto.TaskPatchDTO;
 import com.grash.exception.CustomException;
 import com.grash.mapper.TaskMapper;
+import com.grash.model.Meter;
+import com.grash.model.Reading;
 import com.grash.model.Task;
+import com.grash.model.enums.TaskType;
 import com.grash.repository.TaskRepository;
 import com.grash.utils.Sanitizer;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -18,12 +22,14 @@ import java.util.Optional;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class TaskService {
     private final TaskRepository taskRepository;
     private final WorkOrderService workOrderService;
     private final CompanyService companyService;
     private final FileService fileService;
     private final TaskMapper taskMapper;
+    private final ReadingService readingService;
     private final EntityManager em;
 
     @Transactional
@@ -38,12 +44,46 @@ public class TaskService {
     public Task update(Long id, TaskPatchDTO task) {
         if (taskRepository.existsById(id)) {
             Task savedTask = taskRepository.findById(id).get();
+            String previousValue = savedTask.getValue();
+
             Task updatedTask = taskMapper.updateTask(savedTask, task);
             Sanitizer.sanitizeTask(updatedTask);
             updatedTask = taskRepository.saveAndFlush(updatedTask);
             em.refresh(updatedTask);
+
+            syncMeterReadingIfApplicable(updatedTask, previousValue);
+
             return updatedTask;
         } else throw new CustomException("Not found", HttpStatus.NOT_FOUND);
+    }
+
+    private void syncMeterReadingIfApplicable(Task task, String previousValue) {
+        if (task.getTaskBase() == null || task.getTaskBase().getTaskType() != TaskType.METER) {
+            return;
+        }
+        Meter linkedMeter = task.getTaskBase().getMeter();
+        String rawValue = task.getValue();
+
+        if (linkedMeter == null || rawValue == null || rawValue.trim().isEmpty()) {
+            return;
+        }
+        // Avoid logging a duplicate reading if the numeric value did not change
+        if (rawValue.trim().equals(previousValue != null ? previousValue.trim() : null)) {
+            return;
+        }
+
+        try {
+            double numericValue = Double.parseDouble(rawValue.trim());
+            Reading reading = Reading.builder()
+                    .meter(linkedMeter)
+                    .value(numericValue)
+                    .build();
+            readingService.create(reading);
+        } catch (NumberFormatException e) {
+            log.warn("Invalid numeric meter reading '{}' on task {}", rawValue, task.getId());
+        } catch (Exception e) {
+            log.error("Failed to sync meter reading for task {}: {}", task.getId(), e.getMessage());
+        }
     }
 
     public Collection<Task> getAll() {
@@ -66,4 +106,3 @@ public class TaskService {
         return taskRepository.findByPreventiveMaintenance_Id(id);
     }
 }
-
