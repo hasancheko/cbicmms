@@ -6,11 +6,14 @@ import com.grash.mapper.TaskMapper;
 import com.grash.model.Meter;
 import com.grash.model.Reading;
 import com.grash.model.Task;
+import com.grash.model.User;
 import com.grash.model.enums.TaskType;
 import com.grash.repository.TaskRepository;
+import com.grash.utils.Helper;
 import com.grash.utils.Sanitizer;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -29,6 +32,7 @@ public class TaskService {
     private final CompanyService companyService;
     private final FileService fileService;
     private final TaskMapper taskMapper;
+    @Lazy
     private final ReadingService readingService;
     private final EntityManager em;
 
@@ -67,18 +71,25 @@ public class TaskService {
         if (linkedMeter == null || rawValue == null || rawValue.trim().isEmpty()) {
             return;
         }
-        // Avoid logging a duplicate reading if the numeric value did not change
         if (rawValue.trim().equals(previousValue != null ? previousValue.trim() : null)) {
             return;
         }
 
         try {
             double numericValue = Double.parseDouble(rawValue.trim());
-            Reading reading = Reading.builder()
-                    .meter(linkedMeter)
-                    .value(numericValue)
-                    .build();
-            readingService.create(reading);
+            User currentUser = Helper.getCurrentUser();
+            if (currentUser == null && task.getWorkOrder() != null) {
+                currentUser = task.getWorkOrder().getPrimaryUser();
+            }
+            if (currentUser == null) {
+                log.warn("No user context available to log meter reading for task {}", task.getId());
+                return;
+            }
+
+            Reading reading = new Reading();
+            reading.setMeter(linkedMeter);
+            reading.setValue(numericValue);
+            readingService.create(reading, currentUser);
         } catch (NumberFormatException e) {
             log.warn("Invalid numeric meter reading '{}' on task {}", rawValue, task.getId());
         } catch (Exception e) {
