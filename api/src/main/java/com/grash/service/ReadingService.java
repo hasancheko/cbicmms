@@ -64,7 +64,7 @@ public class ReadingService {
             if (!meter.canBeViewedBy(user))
                 throw new CustomException("Access denied", HttpStatus.FORBIDDEN);
             Optional<Reading> optionalLastReading = findLastByMeter(readingReq.getMeter().getId());
-            if (meter.getUpdateFrequency() != null && meter.getUpdateFrequency() > 0 && optionalLastReading.isPresent()) {
+            if (meter.getUpdateFrequency() > 0 && optionalLastReading.isPresent()) {
                 Reading lastReading = optionalLastReading.get();
                 String timeZone = meter.getCompany()
                         .getCompanySettings()
