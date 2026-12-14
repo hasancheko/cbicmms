@@ -89,7 +89,7 @@ public class TaskService {
             Reading reading = new Reading();
             reading.setMeter(linkedMeter);
             reading.setValue(numericValue);
-            readingService.create(reading, currentUser);
+            readingService.createFromTask(reading, currentUser);
         } catch (NumberFormatException e) {
             log.warn("Invalid numeric meter reading '{}' on task {}", rawValue, task.getId());
         } catch (Exception e) {
