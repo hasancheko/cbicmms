@@ -64,7 +64,7 @@ public class ReadingService {
             if (!meter.canBeViewedBy(user))
                 throw new CustomException("Access denied", HttpStatus.FORBIDDEN);
             Optional<Reading> optionalLastReading = findLastByMeter(readingReq.getMeter().getId());
-            if (optionalLastReading.isPresent()) {
+            if (meter.getUpdateFrequency() != null && meter.getUpdateFrequency() > 0 && optionalLastReading.isPresent()) {
                 Reading lastReading = optionalLastReading.get();
                 String timeZone = meter.getCompany()
                         .getCompanySettings()
@@ -76,6 +76,20 @@ public class ReadingService {
                     throw new CustomException("The update frequency has not been respected", HttpStatus.NOT_ACCEPTABLE);
                 }
             }
+            processMeterTriggers(meter, readingReq.getValue(), user);
+            return readingRepository.save(readingReq);
+        } else throw new CustomException("Not found", HttpStatus.NOT_FOUND);
+    }
+
+    @Transactional
+    public Reading createFromTask(Reading readingReq, User user) {
+        if (!user.getCompany().getSubscription().getSubscriptionPlan().getFeatures().contains(PlanFeatures.METER))
+            throw new CustomException("Access denied", HttpStatus.FORBIDDEN);
+        Optional<Meter> optionalMeter = meterService.findById(readingReq.getMeter().getId());
+        if (optionalMeter.isPresent()) {
+            Meter meter = optionalMeter.get();
+            if (!meter.canBeViewedBy(user))
+                throw new CustomException("Access denied", HttpStatus.FORBIDDEN);
             processMeterTriggers(meter, readingReq.getValue(), user);
             return readingRepository.save(readingReq);
         } else throw new CustomException("Not found", HttpStatus.NOT_FOUND);
