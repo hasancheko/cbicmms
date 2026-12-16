@@ -31,7 +31,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.*;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.*;
 import java.util.stream.Collectors;
 
 @Service
@@ -48,9 +48,11 @@ public class ReadingService {
     private final WorkOrderMapper workOrderMapper;
     private MeterService meterService;
 
+    private final ScheduledExecutorService triggerDebouncer = Executors.newSingleThreadScheduledExecutor();
+    private final ConcurrentHashMap<Long, ScheduledFuture<?>> pendingTriggerTasks = new ConcurrentHashMap<>();
+
     @Autowired
-    public void setDeps(@Lazy MeterService meterService
-    ) {
+    public void setDeps(@Lazy MeterService meterService) {
         this.meterService = meterService;
     }
 
@@ -86,13 +88,44 @@ public class ReadingService {
         if (!user.getCompany().getSubscription().getSubscriptionPlan().getFeatures().contains(PlanFeatures.METER))
             throw new CustomException("Access denied", HttpStatus.FORBIDDEN);
         Optional<Meter> optionalMeter = meterService.findById(readingReq.getMeter().getId());
-        if (optionalMeter.isPresent()) {
-            Meter meter = optionalMeter.get();
-            if (!meter.canBeViewedBy(user))
-                throw new CustomException("Access denied", HttpStatus.FORBIDDEN);
-            processMeterTriggers(meter, readingReq.getValue(), user);
-            return readingRepository.save(readingReq);
-        } else throw new CustomException("Not found", HttpStatus.NOT_FOUND);
+        if (optionalMeter.isEmpty()) {
+            throw new CustomException("Not found", HttpStatus.NOT_FOUND);
+        }
+        Meter meter = optionalMeter.get();
+        if (!meter.canBeViewedBy(user))
+            throw new CustomException("Access denied", HttpStatus.FORBIDDEN);
+
+        // 1. Overwrite any reading logged within the last 10 seconds (sliding window) on the same meter
+        Reading savedReading;
+        Optional<Reading> optionalLastReading = findLastByMeter(meter.getId());
+        if (optionalLastReading.isPresent()
+                && optionalLastReading.get().getCreatedAt() != null
+                && (System.currentTimeMillis() - optionalLastReading.get().getCreatedAt().getTime()) < 10000L) {
+            Reading recent = optionalLastReading.get();
+            recent.setValue(readingReq.getValue());
+            recent.setCreatedAt(new Date());
+            savedReading = readingRepository.save(recent);
+        } else {
+            savedReading = readingRepository.save(readingReq);
+        }
+
+        // 2. Debounce meter trigger evaluation by 10 seconds so intermediate keystrokes don't fire false alerts
+        final Long meterId = meter.getId();
+        final double finalValue = savedReading.getValue();
+        ScheduledFuture<?> existingTask = pendingTriggerTasks.remove(meterId);
+        if (existingTask != null) {
+            existingTask.cancel(false);
+        }
+        ScheduledFuture<?> scheduled = triggerDebouncer.schedule(() -> {
+            try {
+                meterService.findById(meterId).ifPresent(m -> processMeterTriggers(m, finalValue, user));
+            } finally {
+                pendingTriggerTasks.remove(meterId);
+            }
+        }, 10, TimeUnit.SECONDS);
+        pendingTriggerTasks.put(meterId, scheduled);
+
+        return savedReading;
     }
 
     public Collection<Reading> getAll() {
